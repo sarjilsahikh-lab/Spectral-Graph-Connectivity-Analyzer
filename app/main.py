@@ -15,6 +15,7 @@ from math_engine.graph_matrices import (
 )
 
 from math_engine.spectral_analysis import spectral_analysis
+from math_engine.null_space import laplacian_null_space
 
 from ds.graph_algorithms import (
     bfs_components,
@@ -264,6 +265,9 @@ footer {
 if "analysis" not in st.session_state:
     st.session_state.analysis = None
 
+if st.session_state.analysis is not None and "checks" not in st.session_state.analysis:
+    st.session_state.analysis = None
+
 if "graph_data" not in st.session_state:
     st.session_state.graph_data = None
 
@@ -274,6 +278,7 @@ if "graph_data" not in st.session_state:
 
 def analyze_graph(n, edges, save_to_database=True):
 
+    edges = sorted({tuple(sorted(edge)) for edge in edges})
     A = adjacency_matrix(n, edges)
     D = degree_matrix(A)
     L = laplacian_matrix(D, A)
@@ -282,12 +287,29 @@ def analyze_graph(n, edges, save_to_database=True):
 
     bfs = bfs_components(n, edges)
     uf = union_find_components(n, edges)
+    basis = laplacian_null_space(n, edges)
+    M = np.asarray(L, dtype=float)
+    V = np.asarray(result["eigenvectors"], dtype=float)
+    B = np.asarray(basis, dtype=float).T
+    values = np.asarray(result["eigenvalues"])
+    rank = int(np.count_nonzero(np.abs(values) >= 1e-8))
+    checks = {
+        "Laplacian symmetry": np.allclose(M, M.T, atol=1e-8),
+        "Eigenvector orthogonality": np.allclose(V.T @ V, np.eye(n), atol=1e-8),
+        "Eigenvector equation": np.allclose(M @ V, V * values, atol=1e-8),
+        "Null space equation": np.allclose(M @ B, 0, atol=1e-8),
+        "Rank-nullity theorem": rank + len(basis) == n,
+        "Component counts agree": bfs == uf == len(basis) == result["component_count"]
+    }
 
     if save_to_database:
         save_graph(n, edges)
         save_analysis(result)
 
     st.session_state.analysis = {
+        "basis": basis,
+        "rank": rank,
+        "checks": checks,
         "A": A,
         "D": D,
         "L": L,
@@ -345,7 +367,7 @@ def graph_visualization(n, edges, result):
         ax.scatter(
             x,
             y,
-            s=850,
+            s=min(850, 5000 / n),
             color=color,
             edgecolors="white",
             linewidth=1.5,
@@ -360,7 +382,7 @@ def graph_visualization(n, edges, result):
             ha="center",
             va="center",
             fontweight="bold",
-            fontsize=12
+            fontsize=12 if n <= 20 else (7 if n <= 60 else 3)
         )
 
     ax.set_facecolor("#111a2c")
@@ -553,7 +575,7 @@ elif page == "Graph Builder":
         n = st.number_input(
             "Number of nodes",
             min_value=2,
-            max_value=100,
+            max_value=300,
             value=6,
             step=1
         )
@@ -626,7 +648,7 @@ elif page == "Graph Builder":
                 )
 
                 st.success("Saved graph loaded successfully!")
-                st.rerun()
+                # Keep the success message visible.
 
             else:
 
@@ -695,6 +717,8 @@ elif page == "Spectral Analysis":
             st.dataframe(data["L"], use_container_width=True)
 
         st.markdown("### Eigenvalue Analysis")
+        st.caption("Calculation method: " + result["method"])
+        st.caption("Jacobi rotations for up to 10 nodes; NumPy eigh for larger graphs.")
 
         st.metric(
             "Connected Components",
@@ -719,6 +743,27 @@ elif page == "Spectral Analysis":
 
         with right:
             st.info(f"Group 2: {result['group_2']}")
+
+        st.markdown("### Complete Eigenvector Matrix")
+        st.caption("Each column corresponds to the eigenvalue at the same index.")
+        st.dataframe(np.asarray(result["eigenvectors"]).round(8), use_container_width=True)
+
+        st.markdown("### Null Space and Rank")
+        c1, c2 = st.columns(2)
+        c1.metric("Rank", data["rank"])
+        c2.metric("Nullity", len(data["basis"]))
+        st.caption("Each row is a basis vector: ones on one connected component, zeros elsewhere.")
+        st.dataframe(data["basis"], use_container_width=True)
+        st.latex(r"L v = 0")
+        st.latex(r"\operatorname{rank}(L)+\operatorname{nullity}(L)=n")
+        st.markdown("### Mathematical Validation")
+        for label, passed in data["checks"].items():
+            if passed:
+                st.success(label + ": PASS")
+            else:
+                st.error(label + ": FAIL")
+        if result["component_count"] > 1:
+            st.info("For disconnected graphs the second eigenvalue is zero and the partition may not be unique.")
 
         st.markdown("### Mathematical Interpretation")
 
